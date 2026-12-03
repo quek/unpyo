@@ -236,10 +236,39 @@
    (sb-ext:string-to-octets file-name :external-format :latin1)
    :external-format :utf8))
 
+(defparameter *max-json-depth* 32
+  "application/json の本体の、配列とオブジェクトの入れ子の深さの上限。")
+
+(defun decode-json-body (string)
+  "JSON を読む。配列とオブジェクトの入れ子が *max-json-depth* を超えたら、http-parse-error にする。"
+  ;; cl-json は入れ子の数だけ再帰するので、[[[[... と深く重ねた本体でスタックをあふれさせない。
+  ;; スタックがあふれたときのエラーは error ではないので、request-loop で捕まらない。
+  (let ((depth 0)
+        (beginning-of-array json:*beginning-of-array-handler*)
+        (end-of-array json:*end-of-array-handler*)
+        (beginning-of-object json:*beginning-of-object-handler*)
+        (end-of-object json:*end-of-object-handler*))
+    (flet ((down ()
+             (when (> (incf depth) *max-json-depth*)
+               (error 'http-parse-error
+                      :format-control "JSON is nested too deeply! (> ~a)"
+                      :format-arguments (list *max-json-depth*))))
+           (up ()
+             (decf depth)))
+      (let ((json:*beginning-of-array-handler*
+              (lambda () (down) (funcall beginning-of-array)))
+            (json:*end-of-array-handler*
+              (lambda () (up) (funcall end-of-array)))
+            (json:*beginning-of-object-handler*
+              (lambda () (down) (funcall beginning-of-object)))
+            (json:*end-of-object-handler*
+              (lambda () (up) (funcall end-of-object))))
+        (json:decode-json-from-string string)))))
+
 (defun request-json-body-to-params (request)
   (aif (request-body request)
    (setf (request-params request)
-         (json:decode-json-from-string it))))
+         (decode-json-body it))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;; stream
